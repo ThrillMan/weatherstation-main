@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Station Météo & Surveillance — Raspberry Pi</title>
+    <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;600;700&family=Exo+2:wght@300;400;600;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --bg:      #060c18;
+            --panel:   rgba(10,20,40,0.88);
+            --border:  rgba(0,200,255,0.12);
+            --border-h:rgba(0,200,255,0.45);
+            --text:    #e0f0ff;
+            --muted:   #4a7090;
+            --t:  #ff4d6d; --gt: rgba(255,77,109,0.08);
+            --h:  #00d2ff; --gh: rgba(0,210,255,0.08);
+            --p:  #b56fff; --gp: rgba(181,111,255,0.08);
+            --g:  #00ffb2;
+            --danger: #ff3b3b;
+        }
+        *{ box-sizing:border-box; margin:0; padding:0; }
+
+        body{
+            font-family:'Exo 2',sans-serif;
+            background:var(--bg); color:var(--text);
+            min-height:100vh; overflow-x:hidden;
+        }
+        body::before{
+            content:''; position:fixed; inset:0; pointer-events:none;
+            background-image:
+                linear-gradient(rgba(0,200,255,.03) 1px,transparent 1px),
+                linear-gradient(90deg,rgba(0,200,255,.03) 1px,transparent 1px);
+            background-size:50px 50px;
+        }
+
+        /* ── NAVBAR ─────────────────────────────────────────── */
+        .navbar{
+            position:sticky; top:0; z-index:200;
+            height:68px;
+            display:flex; justify-content:space-between; align-items:center;
+            padding:0 36px;
+            background:rgba(6,12,24,.96);
+            border-bottom:1px solid var(--border);
+            backdrop-filter:blur(18px);
+        }
+        .nav-brand{
+            font-family:'Rajdhani',sans-serif;
+            font-size:1.25rem; font-weight:700;
+            letter-spacing:2px; text-transform:uppercase;
+            color:var(--h); text-shadow:0 0 20px rgba(0,210,255,.5);
+            display:flex; align-items:center; gap:10px;
+        }
+        .clock-block{ text-align:center; }
+        #clock-time{
+            font-family:'Rajdhani',sans-serif;
+            font-size:2rem; font-weight:700;
+            letter-spacing:5px; color:var(--h);
+            text-shadow:0 0 18px rgba(0,210,255,.55); line-height:1;
+        }
+        #clock-date{
+            font-size:.67rem; color:var(--muted);
+            letter-spacing:2px; text-transform:uppercase; margin-top:2px;
+        }
+
+        /* ── LAYOUT ─────────────────────────────────────────── */
+        .wrap{
+            max-width:1300px; margin:28px auto; padding:0 22px;
+            display:flex; flex-direction:column; gap:24px;
+            position:relative; z-index:1;
+        }
+
+        /* ── KPI CARDS ──────────────────────────────────────── */
+        .kpi-grid{
+            display:grid;
+            grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+            gap:16px;
+        }
+        .kpi-card{
+            background:var(--panel);
+            border:1px solid var(--border); border-radius:14px;
+            padding:20px 22px;
+            display:flex; align-items:center; gap:16px;
+            transition:transform .25s, border-color .25s;
+        }
+        .kpi-card:hover{ transform:translateY(-4px); border-color:var(--border-h); }
+        .kpi-icon{
+            width:52px; height:52px; border-radius:13px;
+            display:flex; align-items:center; justify-content:center;
+            font-size:1.4rem; flex-shrink:0;
+        }
+        .k-t .kpi-icon{background:rgba(255,77,109,.12); color:var(--t);}
+        .k-h .kpi-icon{background:rgba(0,210,255,.12);  color:var(--h);}
+        .k-p .kpi-icon{background:rgba(181,111,255,.12);color:var(--p);}
+
+        .kpi-val{
+            font-family:'Rajdhani',sans-serif;
+            font-size:2.1rem; font-weight:700; line-height:1;
+        }
+
+        /* ── SECTION CAMÉRA ─────────────────────────────────── */
+        .cam-section{
+            background:var(--panel);
+            border:1px solid var(--border);
+            border-radius:14px; overflow:hidden;
+            transition:border-color .4s, box-shadow .4s;
+        }
+        .cam-section.motion-on{
+            border-color:var(--danger);
+            box-shadow: 0 0 30px rgba(255,59,59,0.2);
+        }
+        .cam-header{
+            padding:13px 22px;
+            display:flex; justify-content:space-between; align-items:center;
+            border-bottom:1px solid var(--border);
+        }
+        .motion-badge{
+            display:flex; align-items:center; gap:7px;
+            font-size:.74rem; font-weight:600; padding:5px 14px; border-radius:20px;
+        }
+        .motion-badge.idle  {background:rgba(74,112,144,.15);color:var(--muted);}
+        .motion-badge.alert {background:rgba(255,59,59,.2); color:var(--danger); animation:pulse 1s infinite;}
+
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.5; }
+            100% { opacity: 1; }
+        }
+
+        .cam-body{
+            display:grid;
+            grid-template-columns:1fr 280px;
+        }
+        @media(max-width:850px){ .cam-body{grid-template-columns:1fr;} }
+
+        /* CADRE PHOTO PRINCIPAL */
+        .feed-wrap{
+            position:relative; background:#000;
+            aspect-ratio:16/9; overflow:hidden;
+            display:flex; align-items:center; justify-content:center;
+        }
+        #mjpeg{
+            width:100%; height:100%;
+            object-fit:contain; display:none; /* Caché tant qu'il n'y a pas d'image */
+        }
+        .feed-error{
+            display:flex; flex-direction:column; align-items:center; gap:12px;
+            color:var(--muted);
+        }
+
+        /* Overlay rouge au moment du mouvement */
+        .det-overlay{
+            display:none; position:absolute; inset:0;
+            border:4px solid var(--danger);
+            pointer-events:none; z-index:5;
+        }
+        .det-overlay.on{display:block;}
+
+        /* PANNEAU CAPTURES */
+        .captures-panel{ border-left:1px solid var(--border); display:flex; flex-direction:column; }
+        .cap-header{ padding:11px 14px; font-size:.7rem; color:var(--muted); border-bottom:1px solid var(--border); }
+        .cap-list{ flex:1; overflow-y:auto; padding:10px; display:flex; flex-direction:column; gap:8px; max-height:450px; }
+        .cap-thumb{
+            border-radius:8px; overflow:hidden; border:1px solid var(--border); cursor:pointer;
+            position:relative; transition: transform 0.2s;
+        }
+        .cap-thumb:hover{ transform: scale(1.03); border-color: var(--h); }
+        .cap-thumb img{ width:100%; display:block; }
+        .cap-meta{ position:absolute; bottom:0; background:rgba(0,0,0,0.7); width:100%; font-size:0.6rem; padding:3px 5px; }
+
+        /* GRAPHIQUES */
+        .charts-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:18px; }
+        .chart-card{ background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:18px; }
+        canvas{ height:200px!important; }
+
+        .footer{ text-align:center; padding:20px; font-size:.7rem; color:var(--muted); border-top:1px solid var(--border); }
+    </style>
+</head>
+<body>
+
+<nav class="navbar">
+    <div class="nav-brand"><i class="fa-solid fa-shield-halved"></i> SECURE-PI IOT</div>
+    <div class="clock-block">
+        <div id="clock-time">00:00:00</div>
+        <div id="clock-date">Chargement...</div>
+    </div>
+    <div class="live-badge"><i class="fa-solid fa-circle" style="color:var(--g); font-size:8px;"></i> SYSTÈME ACTIF</div>
+</nav>
+
+<div class="wrap">
+
+    <div class="kpi-grid">
+        <div class="kpi-card k-t">
+            <div class="kpi-icon"><i class="fa-solid fa-temperature-half"></i></div>
+            <div class="kpi-info">
+                <label>TEMPÉRATURE</label>
+                <div class="kpi-val" id="v-temp">-- °C</div>
+            </div>
+        </div>
+        <div class="kpi-card k-h">
+            <div class="kpi-icon"><i class="fa-solid fa-droplet"></i></div>
+            <div class="kpi-info">
+                <label>HUMIDITÉ</label>
+                <div class="kpi-val" id="v-hum">-- %</div>
+            </div>
+        </div>
+        <div class="kpi-card k-p">
+            <div class="kpi-icon"><i class="fa-solid fa-gauge-high"></i></div>
+            <div class="kpi-info">
+                <label>PRESSION</label>
+                <div class="kpi-val" id="v-press">-- hPa</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="cam-section" id="camSection">
+        <div class="cam-header">
+            <h2><i class="fa-solid fa-camera"></i> SURVEILLANCE</h2>
+            <div class="motion-badge idle" id="mBadge">
+                <span id="mLabel">AUCUN MOUVEMENT</span>
+            </div>
+        </div>
+
+        <div class="cam-body">
+            <div class="feed-wrap">
+                <img id="mjpeg" src="" alt="Dernière capture">
+                <div class="feed-error" id="feedErr">
+                    <i class="fa-solid fa-image" style="font-size:3rem; opacity:0.2;"></i>
+                    <span>En attente d'une première capture...</span>
+                </div>
+                <div class="det-overlay" id="detOverlay"></div>
+            </div>
+
+            <div class="captures-panel">
+                <div class="cap-header">HISTORIQUE DES ALERTES</div>
+                <div class="cap-list" id="capList">
+                    </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="charts-grid">
+        <div class="chart-card"><canvas id="cT"></canvas></div>
+        <div class="chart-card"><canvas id="cH"></canvas></div>
+        <div class="chart-card"><canvas id="cP"></canvas></div>
+    </div>
+
+</div>
+
+<div class="footer">Raspberry Pi 4 Security Hub &copy; 2026</div>
+
+<script>
+/* --- HORLOGE --- */
+function tick(){
+    const d = new Date();
+    document.getElementById('clock-time').textContent = d.toLocaleTimeString();
+    document.getElementById('clock-date').textContent = d.toLocaleDateString('fr-FR', {weekday:'long', day:'numeric', month:'long'});
+}
+setInterval(tick, 1000); tick();
+
+/* --- GRAPHIQUES --- */
+const chartConfig = (color) => ({
+    type: 'line',
+    data: { labels: [], datasets: [{ data: [], borderColor: color, tension: 0.4, pointRadius: 0, fill: false }] },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+});
+const cT = new Chart(document.getElementById('cT'), chartConfig('#ff4d6d'));
+const cH = new Chart(document.getElementById('cH'), chartConfig('#00d2ff'));
+const cP = new Chart(document.getElementById('cP'), chartConfig('#b56fff'));
+
+/* --- FETCH DONNÉES MÉTÉO --- */
+async function updateMeteo() {
+    try {
+        const res = await fetch('/api/data');
+        const data = await res.json();
+        if (data.length > 0) {
+            const last = data[data.length - 1];
+            document.getElementById('v-temp').textContent = last.temperature.toFixed(1) + " °C";
+            document.getElementById('v-hum').textContent = last.humidity.toFixed(1) + " %";
+            document.getElementById('v-press').textContent = last.pressure.toFixed(1) + " hPa";
+
+            const labels = data.map(d => d.timestamp);
+            cT.data.labels = labels; cT.data.datasets[0].data = data.map(d => d.temperature); cT.update();
+            cH.data.labels = labels; cH.data.datasets[0].data = data.map(d => d.humidity); cH.update();
+            cP.data.labels = labels; cP.data.datasets[0].data = data.map(d => d.pressure); cP.update();
+        }
+    } catch (e) { console.error(e); }
+}
+setInterval(updateMeteo, 5000); updateMeteo();
+
+/* --- GESTION MOUVEMENT ET CAPTURES --- */
+let prevMotion = false;
+
+async function checkMotion() {
+    try {
+        const res = await fetch('/api/motion');
+        const data = await res.json();
+
+        // Gestion de l'alerte visuelle
+        const camSection = document.getElementById('camSection');
+        const mBadge = document.getElementById('mBadge');
+        const mLabel = document.getElementById('mLabel');
+        const detOverlay = document.getElementById('detOverlay');
+        const mainImg = document.getElementById('mjpeg');
+        const feedErr = document.getElementById('feedErr');
+
+        if (data.motion) {
+            camSection.classList.add('motion-on');
+            mBadge.className = 'motion-badge alert';
+            mLabel.textContent = 'MOUVEMENT DÉTECTÉ !';
+            detOverlay.classList.add('on');
+        } else {
+            camSection.classList.remove('motion-on');
+            mBadge.className = 'motion-badge idle';
+            mLabel.textContent = 'AUCUN MOUVEMENT';
+            detOverlay.classList.remove('on');
+        }
+
+        // Mise à jour de l'image centrale si nouvelle capture
+        if (data.capture_url) {
+            // On ajoute un timestamp pour éviter le cache navigateur
+            const newUrl = data.capture_url + "?t=" + new Date().getTime();
+            if (mainImg.src !== newUrl) {
+                mainImg.src = newUrl;
+                mainImg.style.display = 'block';
+                feedErr.style.display = 'none';
+            }
+        }
+    } catch (e) {}
+}
+setInterval(checkMotion, 2000);
+
+/* --- HISTORIQUE DES MINIATURES --- */
+async function loadHistory() {
+    try {
+        const res = await fetch('/api/motion/history');
+        const history = await res.json();
+        const list = document.getElementById('capList');
+        list.innerHTML = "";
+        history.forEach(item => {
+            const div = document.createElement('div');
+            div.className = "cap-thumb";
+            div.innerHTML = `
+                <img src="${item.image_url}">
+                <div class="cap-meta">${item.timestamp}</div>
+            `;
+            div.onclick = () => window.open(item.image_url, '_blank');
+            list.appendChild(div);
+        });
+    } catch (e) {}
+}
+setInterval(loadHistory, 10000); loadHistory();
+</script>
+
+</body>
+</html>
